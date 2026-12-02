@@ -258,3 +258,46 @@ test("mimium transpile to rust smoke", async ({ page }) => {
   expect(result.ok, result.reason ?? "emit rust failed").toBeTruthy();
   expect((result.rust ?? "").length).toBeGreaterThan(0);
 });
+
+const runInPage = async <T,>(page: import("@playwright/test").Page, name: string) =>
+  page.evaluate(async (fnName) => {
+    const runner = (window as unknown as Record<string, () => Promise<unknown>>)[fnName];
+    return Promise.race([
+      runner(),
+      new Promise((resolve) => {
+        window.setTimeout(() => resolve({ ok: false, reason: "runner timeout" }), 60_000);
+      }),
+    ]);
+  }, name) as Promise<T>;
+
+test("mimium hot-swap keeps internal state", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto("/tests/fixtures/compile.html");
+  type HotSwapResult = {
+    ok: boolean;
+    reason?: string;
+    before?: number;
+    after?: number;
+    afterBad?: number;
+    badUpdateRejected?: boolean;
+  };
+  const result = await runInPage<HotSwapResult>(page, "runMimiumHotSwapTest");
+  expect(result.ok, result.reason ?? "hot-swap failed").toBeTruthy();
+  // The accumulator keeps increasing instead of restarting from zero.
+  expect(result.before ?? 0).toBeGreaterThan(0.05);
+  expect(result.after ?? 0).toBeGreaterThan(result.before ?? 0);
+  // A failed update is reported and the running program keeps going.
+  expect(result.badUpdateRejected).toBeTruthy();
+  expect(result.afterBad ?? 0).toBeGreaterThan(result.after ?? 0);
+});
+
+test("mimium hot-swap handles output channel change", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto("/tests/fixtures/compile.html");
+  const result = await runInPage<{ ok: boolean; reason?: string; outputChannels?: number }>(
+    page,
+    "runMimiumHotSwapChannelChangeTest"
+  );
+  expect(result.ok, result.reason ?? "hot-swap failed").toBeTruthy();
+  expect(result.outputChannels).toBe(2);
+});
