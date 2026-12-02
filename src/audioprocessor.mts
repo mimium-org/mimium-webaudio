@@ -28,6 +28,7 @@ export class MimiumProcessor extends AudioWorkletProcessor {
   isCompiled: boolean;
   interleaved_input: Float32Array = new Float32Array();
   interleaved_output: Float32Array = new Float32Array();
+  bufferSize = 0;
 
   constructor() {
     super();
@@ -66,6 +67,56 @@ export class MimiumProcessor extends AudioWorkletProcessor {
           event.data.virtualFiles
         );
         break;
+      case "recompile":
+        void this.recompile(
+          event.data.requestId,
+          event.data.src,
+          event.data.virtualFiles ?? []
+        );
+        break;
+    }
+  }
+  /**
+   * Hot-swap the running program while preserving its internal state.
+   * The state of the running program is migrated to the new program by the
+   * state-tree diff in mimium VM, the same as the native backend.
+   * When the update fails, the currently running program keeps playing.
+   */
+  public async recompile(
+    requestId: number,
+    src: string,
+    virtualFiles: Array<{ path: string; content: string }>
+  ) {
+    const context = this.context;
+    if (!context || !this.isCompiled) {
+      this.port.postMessage({
+        type: "recompile_error",
+        data: { requestId, message: "recompile failed: no program is running." },
+      });
+      return;
+    }
+    try {
+      virtualFiles.forEach((file) => {
+        expandVirtualPathAliases(file.path).forEach((alias) => {
+          context.put_virtual_file_cache(alias, file.content);
+        });
+      });
+      await context.recompile(src);
+      const outputChannels = context.get_output_channels() || 0;
+      this.interleaved_input = new Float32Array(this.bufferSize * context.get_input_channels());
+      this.interleaved_output = new Float32Array(this.bufferSize * outputChannels);
+      this.port.postMessage({
+        type: "recompile_finished",
+        data: { requestId, output_channels: outputChannels },
+      });
+    } catch (e) {
+      this.port.postMessage({
+        type: "recompile_error",
+        data: {
+          requestId,
+          message: `recompile failed: ${e instanceof Error ? e.message : String(e)}`,
+        },
+      });
     }
   }
   public async compile(
@@ -140,6 +191,7 @@ export class MimiumProcessor extends AudioWorkletProcessor {
       );
       this.context = nextContext;
       this.isCompiled = true;
+      this.bufferSize = buffersize;
 
       compileMessage = {
         type: "compile_finished",

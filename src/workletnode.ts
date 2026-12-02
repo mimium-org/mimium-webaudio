@@ -11,6 +11,11 @@ export class MimiumProcessorNode extends AudioWorkletNode {
   private resolveCompileReady: (() => void) | null = null;
   private rejectCompileReady: ((reason?: unknown) => void) | null = null;
   private compileReady: Promise<void>;
+  private nextRecompileId = 0;
+  private pendingRecompiles = new Map<
+    number,
+    { resolve: () => void; reject: (reason?: unknown) => void }
+  >();
 
   constructor(context: BaseAudioContext, name: string, options?: AudioWorkletNodeOptions) {
     super(context, name, options);
@@ -43,6 +48,26 @@ export class MimiumProcessorNode extends AudioWorkletNode {
         `An error from AudioWorkletProcessor.process() occurred: ${err}`
       );
     };
+  }
+
+  /**
+   * Hot-swap the running program with new source code.
+   * Internal states (delay buffers, oscillator phases, etc.) are carried over
+   * to the new program as much as possible by state-tree based migration.
+   * The current program keeps running if the update fails.
+   */
+  recompile(
+    src: string,
+    virtualFiles: Array<{ path: string; content: string }> = []
+  ): Promise<void> {
+    const requestId = this.nextRecompileId++;
+    return new Promise<void>((resolve, reject) => {
+      this.pendingRecompiles.set(requestId, { resolve, reject });
+      this.port.postMessage({
+        type: "recompile",
+        data: { requestId, src, virtualFiles },
+      });
+    });
   }
 
   onmessage(event: MessageEvent) {
@@ -93,6 +118,22 @@ export class MimiumProcessorNode extends AudioWorkletNode {
         this.resolveCompileReady = null;
         this.rejectCompileReady = null;
         break;
+      case "recompile_finished": {
+        const pending = this.pendingRecompiles.get(event.data.requestId);
+        this.pendingRecompiles.delete(event.data.requestId);
+        if ((event.data.output_channels ?? 0) > 0) {
+          this.channelCount = event.data.output_channels;
+        }
+        pending?.resolve();
+        break;
+      }
+      case "recompile_error": {
+        console.error(`recompile error: ${event.data.message}`);
+        const pending = this.pendingRecompiles.get(event.data.requestId);
+        this.pendingRecompiles.delete(event.data.requestId);
+        pending?.reject(new Error(event.data.message));
+        break;
+      }
       case "runtime_error":
         console.error(`runtime error: ${event.data.message}`);
         this.dispatchEvent(

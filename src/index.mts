@@ -359,3 +359,25 @@ export async function setupMimiumAudioWorklet(
     );
   }
 }
+
+/**
+ * Update the program running on a node created by `setupMimiumAudioWorklet`
+ * without recreating the node. Internal states are migrated to the new program
+ * by the state-tree diff, so sound continues seamlessly as on the native backend.
+ * If the new source fails to compile, the current program keeps running and
+ * the returned promise is rejected.
+ */
+export async function updateMimiumAudioWorklet(
+  node: MimiumProcessorNode,
+  src: string,
+  options: SetupOptions = {}
+): Promise<void> {
+  const moduleBaseUrl = options.moduleBaseUrl ?? new URL(".", window.location.href).toString();
+  const libBaseUrl = options.libBaseUrl ?? DEFAULT_GITHUB_LIB_BASE;
+  const virtualFiles = await prepareVirtualFiles(src, moduleBaseUrl, libBaseUrl);
+  try {
+    await node.recompile(src, virtualFiles);
+  } catch (e) {
+    throw new Error(`Failed to update mimium program. Further info: ${errorToMessage(e)}`);
+  }
+}

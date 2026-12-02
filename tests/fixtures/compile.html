@@ -7,7 +7,11 @@
   </head>
   <body>
     <script type="module">
-      import { setupMimiumAudioWorklet, transpileMimiumToRust } from "/src/index.mts";
+      import {
+        setupMimiumAudioWorklet,
+        transpileMimiumToRust,
+        updateMimiumAudioWorklet,
+      } from "/src/index.mts";
       import processorUrl from "/src/audioprocessor.mts?url";
       const libBaseUrl = "https://raw.githubusercontent.com/mimium-org/mimium-rs/main/lib/";
 
@@ -232,6 +236,75 @@ fn dsp(){
           }
 
           return { ok: true, elapsed, outputChannels: node.channelCount };
+        } catch (error) {
+          await context.close();
+          return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+        }
+      };
+
+      const readLastSample = (analyser) => {
+        const buf = new Float32Array(analyser.fftSize);
+        analyser.getFloatTimeDomainData(buf);
+        return buf[buf.length - 1];
+      };
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+      // Accumulator whose value only survives an update if the state is migrated.
+      const accumSource = `fn dsp(){ self + 0.00001 }`;
+      const accumSourceUpdated = `fn dsp(){ self + 0.00002 }`;
+      const stereoAccumSource = `fn dsp(){ let v = self + 0.00001; v }`;
+
+      window.runMimiumHotSwapTest = async () => {
+        const context = new AudioContext();
+        await context.resume();
+        const options = { libBaseUrl, moduleBaseUrl: new URL(".", location.href).toString() };
+        try {
+          const node = await setupMimiumAudioWorklet(context, accumSource, processorUrl, options);
+          const analyser = context.createAnalyser();
+          analyser.fftSize = 128;
+          node.connect(analyser);
+          analyser.connect(context.destination);
+          await wait(500);
+          const before = readLastSample(analyser);
+          await updateMimiumAudioWorklet(node, accumSourceUpdated, options);
+          await wait(100);
+          const after = readLastSample(analyser);
+          let badUpdateRejected = false;
+          try {
+            await updateMimiumAudioWorklet(node, invalidSource, options);
+          } catch {
+            badUpdateRejected = true;
+          }
+          await wait(100);
+          const afterBad = readLastSample(analyser);
+          node.disconnect();
+          await context.close();
+          return { ok: true, before, after, afterBad, badUpdateRejected };
+        } catch (error) {
+          await context.close();
+          return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+        }
+      };
+
+      window.runMimiumHotSwapChannelChangeTest = async () => {
+        const context = new AudioContext();
+        await context.resume();
+        const options = { libBaseUrl, moduleBaseUrl: new URL(".", location.href).toString() };
+        try {
+          const node = await setupMimiumAudioWorklet(context, stereoAccumSource, processorUrl, options);
+          let runtimeError = null;
+          node.addEventListener("mimium-runtime-error", (ev) => {
+            runtimeError = ev.detail?.message ?? "unknown";
+          });
+          await wait(200);
+          await updateMimiumAudioWorklet(node, `fn dsp(){ (0.25, 0.5) }`, options);
+          await wait(200);
+          const outputChannels = node.channelCount;
+          node.disconnect();
+          await context.close();
+          return runtimeError
+            ? { ok: false, reason: `runtime error after update: ${runtimeError}` }
+            : { ok: true, outputChannels };
         } catch (error) {
           await context.close();
           return { ok: false, reason: error instanceof Error ? error.message : String(error) };
