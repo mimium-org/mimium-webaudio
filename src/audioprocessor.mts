@@ -74,6 +74,11 @@ export class MimiumProcessor extends AudioWorkletProcessor {
           event.data.virtualFiles ?? []
         );
         break;
+      case "swap-program":
+        void this.updateProgram(event.data.requestId, (context) =>
+          context.swap_program(event.data.program)
+        );
+        break;
     }
   }
   /**
@@ -81,11 +86,28 @@ export class MimiumProcessor extends AudioWorkletProcessor {
    * The state of the running program is migrated to the new program by the
    * state-tree diff in mimium VM, the same as the native backend.
    * When the update fails, the currently running program keeps playing.
+   *
+   * This compiles on the audio thread and may cause a dropout. Prefer the
+   * "swap-program" message with a program compiled on another thread.
    */
   public async recompile(
     requestId: number,
     src: string,
     virtualFiles: Array<{ path: string; content: string }>
+  ) {
+    await this.updateProgram(requestId, (context) => {
+      virtualFiles.forEach((file) => {
+        expandVirtualPathAliases(file.path).forEach((alias) => {
+          context.put_virtual_file_cache(alias, file.content);
+        });
+      });
+      return context.recompile(src);
+    });
+  }
+
+  private async updateProgram(
+    requestId: number,
+    update: (context: Context) => void | Promise<void>
   ) {
     const context = this.context;
     if (!context || !this.isCompiled) {
@@ -96,12 +118,7 @@ export class MimiumProcessor extends AudioWorkletProcessor {
       return;
     }
     try {
-      virtualFiles.forEach((file) => {
-        expandVirtualPathAliases(file.path).forEach((alias) => {
-          context.put_virtual_file_cache(alias, file.content);
-        });
-      });
-      await context.recompile(src);
+      await update(context);
       const outputChannels = context.get_output_channels() || 0;
       this.interleaved_input = new Float32Array(this.bufferSize * context.get_input_channels());
       this.interleaved_output = new Float32Array(this.bufferSize * outputChannels);
