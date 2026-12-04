@@ -55,18 +55,34 @@ export class MimiumProcessorNode extends AudioWorkletNode {
    * Internal states (delay buffers, oscillator phases, etc.) are carried over
    * to the new program as much as possible by state-tree based migration.
    * The current program keeps running if the update fails.
+   *
+   * The source is compiled on the audio thread, which may cause a dropout.
+   * Prefer `updateMimiumAudioWorklet`, which compiles on the calling thread.
    */
   recompile(
     src: string,
     virtualFiles: Array<{ path: string; content: string }> = []
   ): Promise<void> {
+    return this.requestUpdate("recompile", { src, virtualFiles });
+  }
+
+  /**
+   * Hot-swap the running program with the one compiled by `compile_program` of
+   * mimium-web. Ownership of the buffer is transferred to the audio thread.
+   */
+  swapProgram(program: Uint8Array): Promise<void> {
+    return this.requestUpdate("swap-program", { program }, [program.buffer]);
+  }
+
+  private requestUpdate(
+    type: "recompile" | "swap-program",
+    data: object,
+    transfer: Transferable[] = []
+  ): Promise<void> {
     const requestId = this.nextRecompileId++;
     return new Promise<void>((resolve, reject) => {
       this.pendingRecompiles.set(requestId, { resolve, reject });
-      this.port.postMessage({
-        type: "recompile",
-        data: { requestId, src, virtualFiles },
-      });
+      this.port.postMessage({ type, data: { requestId, ...data } }, transfer);
     });
   }
 
